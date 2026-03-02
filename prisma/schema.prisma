@@ -1,0 +1,819 @@
+// Prisma Schema for eChat — Enterprise Chat PWA
+// Phase 1: Core Platform (Auth, Users, Departments, RBAC, Audit)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================
+// CORE: Workspace / Tenant
+// ============================================================
+
+model Workspace {
+  id          String   @id @default(uuid())
+  name        String
+  domain      String?  @unique
+  logoUrl     String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       User[]
+  departments Department[]
+  memberships Membership[]
+  auditLogs   AuditLog[]
+  files       File[]
+
+  // Phase 2+
+  conversations Conversation[]
+  knowledgeDocs KnowledgeDoc[]
+  legalTemplates LegalTemplate[]
+  legalDocuments LegalDocument[]
+
+  @@map("workspaces")
+}
+
+// ============================================================
+// CORE: Users & Membership
+// ============================================================
+
+enum UserStatus {
+  ACTIVE
+  LOCKED
+  DELETED
+}
+
+model User {
+  id           String     @id @default(uuid())
+  workspaceId  String
+  email        String
+  passwordHash String
+  displayName  String
+  avatarUrl    String?
+  phone        String?
+  status       UserStatus @default(ACTIVE)
+  createdAt    DateTime   @default(now())
+  updatedAt    DateTime   @updatedAt
+
+  workspace    Workspace  @relation(fields: [workspaceId], references: [id])
+  memberships  Membership[]
+  auditLogs    AuditLog[]
+  files        File[]
+
+  // Phase 2+
+  conversationMembers ConversationMember[]
+  messages            Message[]
+  messageReceipts     MessageReceipt[]
+  messageReactions    MessageReaction[]
+  signatures          Signature[]
+  signatureRequests   SignatureRequest[]
+  aiTraces            AITrace[]
+
+  @@unique([workspaceId, email])
+  @@map("users")
+}
+
+enum Role {
+  ORG_ADMIN
+  MANAGER
+  LEGAL_HR
+  EMPLOYEE
+}
+
+enum MembershipStatus {
+  ACTIVE
+  INACTIVE
+}
+
+model Membership {
+  id           String           @id @default(uuid())
+  workspaceId  String
+  userId       String
+  departmentId String?
+  role         Role             @default(EMPLOYEE)
+  status       MembershipStatus @default(ACTIVE)
+  joinedAt     DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
+
+  workspace    Workspace  @relation(fields: [workspaceId], references: [id])
+  user         User       @relation(fields: [userId], references: [id])
+  department   Department? @relation(fields: [departmentId], references: [id])
+
+  @@unique([workspaceId, userId])
+  @@map("memberships")
+}
+
+// ============================================================
+// CORE: Departments
+// ============================================================
+
+model Department {
+  id          String   @id @default(uuid())
+  workspaceId String
+  name        String
+  description String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace   Workspace    @relation(fields: [workspaceId], references: [id])
+  memberships Membership[]
+
+  @@unique([workspaceId, name])
+  @@map("departments")
+}
+
+// ============================================================
+// CORE: Audit Log
+// ============================================================
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  workspaceId String
+  actorId    String?
+  action     String   // e.g. "user.create", "document.issue", "signature.sign"
+  entityType String   // e.g. "User", "LegalDocument", "Signature"
+  entityId   String?
+  meta       Json?    // Additional structured data
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  workspace  Workspace @relation(fields: [workspaceId], references: [id])
+  actor      User?     @relation(fields: [actorId], references: [id])
+
+  @@index([workspaceId, createdAt])
+  @@index([workspaceId, entityType])
+  @@map("audit_logs")
+}
+
+// ============================================================
+// CORE: File Storage
+// ============================================================
+
+model File {
+  id          String   @id @default(uuid())
+  workspaceId String
+  uploaderId  String
+  fileKey     String   @unique
+  fileName    String
+  mimeType    String
+  size        Int
+  createdAt   DateTime @default(now())
+
+  workspace   Workspace @relation(fields: [workspaceId], references: [id])
+  uploader    User      @relation(fields: [uploaderId], references: [id])
+
+  @@map("files")
+}
+
+// ============================================================
+// PHASE 2: Chat — Conversations & Messages
+// ============================================================
+
+enum ConversationType {
+  DM
+  GROUP
+}
+
+model Conversation {
+  id          String           @id @default(uuid())
+  workspaceId String
+  type        ConversationType
+  title       String?
+  avatarUrl   String?
+  isAnnouncement Boolean      @default(false)
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  workspace   Workspace          @relation(fields: [workspaceId], references: [id])
+  members     ConversationMember[]
+  messages    Message[]
+
+  @@index([workspaceId])
+  @@map("conversations")
+}
+
+enum ConversationRole {
+  OWNER
+  ADMIN
+  MEMBER
+}
+
+model ConversationMember {
+  id             String           @id @default(uuid())
+  conversationId String
+  userId         String
+  role           ConversationRole @default(MEMBER)
+  isMuted        Boolean          @default(false)
+  isPinned       Boolean          @default(false)
+  isArchived     Boolean          @default(false)
+  joinedAt       DateTime         @default(now())
+  leftAt         DateTime?
+
+  conversation   Conversation @relation(fields: [conversationId], references: [id])
+  user           User         @relation(fields: [userId], references: [id])
+
+  @@unique([conversationId, userId])
+  @@map("conversation_members")
+}
+
+enum MessageType {
+  TEXT
+  FILE
+  SYSTEM
+  AI
+}
+
+model Message {
+  id             String      @id @default(uuid())
+  clientMsgId    String?     @unique
+  conversationId String
+  senderId       String?
+  type           MessageType @default(TEXT)
+  content        String
+  metadata       Json?       // file info, AI sources, system event detail
+  replyToId      String?
+  isPinned       Boolean     @default(false)
+  isStarred      Boolean     @default(false)
+  editedAt       DateTime?
+  deletedAt      DateTime?
+  createdAt      DateTime    @default(now())
+
+  conversation   Conversation     @relation(fields: [conversationId], references: [id])
+  sender         User?            @relation(fields: [senderId], references: [id])
+  replyTo        Message?         @relation("MessageReplies", fields: [replyToId], references: [id])
+  replies        Message[]        @relation("MessageReplies")
+  receipts       MessageReceipt[]
+  reactions      MessageReaction[]
+
+  @@index([conversationId, createdAt])
+  @@map("messages")
+}
+
+model MessageReaction {
+  id        String   @id @default(uuid())
+  messageId String
+  userId    String
+  emoji     String
+  createdAt DateTime @default(now())
+
+  message   Message  @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@unique([messageId, userId, emoji])
+  @@index([messageId])
+  @@map("message_reactions")
+}
+
+model MessageReceipt {
+  id          String    @id @default(uuid())
+  messageId   String
+  userId      String
+  deliveredAt DateTime?
+  seenAt      DateTime?
+
+  message     Message @relation(fields: [messageId], references: [id])
+  user        User    @relation(fields: [userId], references: [id])
+
+  @@unique([messageId, userId])
+  @@map("message_receipts")
+}
+
+// ============================================================
+// PHASE 4: AI — Knowledge Base & Traces
+// ============================================================
+
+enum DocVisibility {
+  ALL
+  DEPARTMENT
+  ROLE
+}
+
+enum DocStatus {
+  DRAFT
+  ACTIVE
+  ARCHIVED
+}
+
+model KnowledgeDoc {
+  id                   String        @id @default(uuid())
+  workspaceId          String
+  title                String
+  fileName             String
+  fileKey              String
+  mimeType             String
+  visibility           DocVisibility @default(ALL)
+  allowedDepartmentIds String[]      // UUIDs
+  allowedRoles         Role[]
+  status               DocStatus     @default(DRAFT)
+  version              Int           @default(1)
+  indexingStatus       String?       // PENDING, PROCESSING, DONE, ERROR
+  indexingError        String?
+  createdAt            DateTime      @default(now())
+  updatedAt            DateTime      @updatedAt
+
+  workspace            Workspace        @relation(fields: [workspaceId], references: [id])
+  chunks               KnowledgeChunk[]
+
+  @@index([workspaceId, status])
+  @@map("knowledge_docs")
+}
+
+model KnowledgeChunk {
+  id        String @id @default(uuid())
+  docId     String
+  chunkIndex Int
+  content   String
+  // embedding vector(1536) — will be added when pgvector is enabled
+  tokenCount Int?
+  createdAt DateTime @default(now())
+
+  doc       KnowledgeDoc @relation(fields: [docId], references: [id], onDelete: Cascade)
+
+  @@index([docId, chunkIndex])
+  @@map("knowledge_chunks")
+}
+
+model AITrace {
+  id          String   @id @default(uuid())
+  workspaceId String
+  userId      String
+  prompt      String
+  response    String
+  sourcesJson Json?    // Array of { docId, chunkIndex, excerpt }
+  model       String?
+  tokensUsed  Int?
+  createdAt   DateTime @default(now())
+
+  user        User @relation(fields: [userId], references: [id])
+
+  @@index([workspaceId, createdAt])
+  @@map("ai_traces")
+}
+
+// ============================================================
+// PHASE 5 & 6: Legal Documents & Signatures
+// ============================================================
+
+model LegalTemplate {
+  id          String   @id @default(uuid())
+  workspaceId String
+  name        String
+  category    String   // e.g. "quyet_dinh", "thong_bao", "noi_quy", "hop_dong"
+  description String?
+  formSchema  Json     // JSON Schema for form fields
+  promptTemplate String // AI prompt template with placeholders
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  workspace   Workspace       @relation(fields: [workspaceId], references: [id])
+  documents   LegalDocument[]
+
+  @@map("legal_templates")
+}
+
+enum LegalDocStatus {
+  DRAFT
+  IN_REVIEW
+  APPROVED
+  ISSUED
+  REJECTED
+}
+
+model LegalDocument {
+  id          String         @id @default(uuid())
+  workspaceId String
+  templateId  String?
+  title       String
+  docNumber   String?        // Số văn bản
+  status      LegalDocStatus @default(DRAFT)
+  formData    Json?          // User-entered data
+  content     String?        // Generated content (HTML/Markdown)
+  createdById String
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  workspace   Workspace              @relation(fields: [workspaceId], references: [id])
+  template    LegalTemplate?         @relation(fields: [templateId], references: [id])
+  versions    LegalDocumentVersion[]
+  approvalSteps ApprovalStep[]
+  signatureRequests SignatureRequest[]
+
+  @@index([workspaceId, status])
+  @@map("legal_documents")
+}
+
+model LegalDocumentVersion {
+  id         String   @id @default(uuid())
+  documentId String
+  version    Int
+  content    String
+  pdfKey     String?
+  sha256     String?
+  createdAt  DateTime @default(now())
+
+  document   LegalDocument @relation(fields: [documentId], references: [id])
+
+  @@unique([documentId, version])
+  @@map("legal_document_versions")
+}
+
+enum ApprovalAction {
+  SUBMIT_REVIEW
+  APPROVE
+  REJECT
+  ISSUE
+}
+
+model ApprovalStep {
+  id         String         @id @default(uuid())
+  documentId String
+  action     ApprovalAction
+  actorId    String
+  comment    String?
+  createdAt  DateTime       @default(now())
+
+  document   LegalDocument @relation(fields: [documentId], references: [id])
+
+  @@map("approval_steps")
+}
+
+enum SignatureStatus {
+  PENDING
+  SIGNED
+  DECLINED
+  EXPIRED
+}
+
+model SignatureRequest {
+  id          String          @id @default(uuid())
+  documentId  String
+  versionId   String?
+  requesterId String
+  signerId    String
+  status      SignatureStatus @default(PENDING)
+  dueDate     DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  document    LegalDocument @relation(fields: [documentId], references: [id])
+  requester   User          @relation(fields: [requesterId], references: [id])
+  signature   Signature?
+
+  @@index([signerId, status])
+  @@map("signature_requests")
+}
+
+model Signature {
+  id              String   @id @default(uuid())
+  requestId       String   @unique
+  signerId        String
+  signatureImage  String   // S3 key for signature image
+  signerName      String
+  signedAt        DateTime @default(now())
+  deviceInfo      String?
+  ipAddress       String?
+  pdfSha256       String   // Must match version hash
+  otpVerified     Boolean  @default(false)
+
+  request         SignatureRequest @relation(fields: [requestId], references: [id])
+  signer          User             @relation(fields: [signerId], references: [id])
+
+  @@map("signatures")
+}
+
+// ============================================================
+// Push Notification Subscriptions
+// ============================================================
+
+model PushSubscription {
+  id          String   @id @default(uuid())
+  userId      String
+  endpoint    String
+  p256dh      String
+  auth        String
+  deviceInfo  String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([userId, endpoint])
+  @@map("push_subscriptions")
+}
+
+// ============================================================
+// TASK MANAGEMENT: Giao Việc & Báo Cáo
+// ============================================================
+
+enum TaskPeriod {
+  DAILY
+  WEEKLY
+  MONTHLY
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  DONE
+  REVIEW
+  CANCELLED
+}
+
+model Task {
+  id              String       @id @default(uuid())
+  workspaceId     String
+  title           String
+  description     String?
+  period          TaskPeriod   @default(DAILY)
+  priority        TaskPriority @default(MEDIUM)
+  status          TaskStatus   @default(TODO)
+  
+  // Assignment
+  assigneeId      String       // Người được giao
+  assignerId      String       // Người giao việc
+  departmentId    String?
+  
+  // Timeline
+  startDate       DateTime     @default(now())
+  deadline        DateTime
+  completedAt     DateTime?
+  
+  // Report / Báo cáo kết quả
+  reportContent   String?      // Nội dung báo cáo khi hoàn thành
+  reportRating    Int?         // Đánh giá (1-5 sao)
+  reportFeedback  String?      // Phản hồi từ người giao
+  reportAttachments Json?      // File đính kèm báo cáo
+  
+  metadata        Json?
+  tags            String[]       @default([])    // Labels: "Gấp", "Marketing", etc.
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  comments        TaskComment[]
+
+  @@index([workspaceId, assigneeId])
+  @@index([workspaceId, assignerId])
+  @@index([workspaceId, status])
+  @@index([workspaceId, period])
+  @@map("tasks")
+}
+
+model TaskComment {
+  id        String   @id @default(uuid())
+  taskId    String
+  userId    String
+  content   String
+  createdAt DateTime @default(now())
+
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@map("task_comments")
+}
+
+// ============================================================
+// SUPPORT REQUEST: Yêu Cầu Hỗ Trợ
+// ============================================================
+
+enum SupportCategory {
+  IT
+  HR
+  RESOURCE
+  PROCESS
+  OTHER
+}
+
+enum SupportUrgency {
+  LOW
+  NORMAL
+  HIGH
+  CRITICAL
+}
+
+enum SupportStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+model SupportRequest {
+  id            String          @id @default(uuid())
+  workspaceId   String
+  title         String
+  description   String
+  category      SupportCategory @default(OTHER)
+  urgency       SupportUrgency  @default(NORMAL)
+  status        SupportStatus   @default(OPEN)
+
+  // People
+  requesterId   String          // Nhân viên yêu cầu
+  handlerId     String?         // Cấp trên xử lý
+
+  // Resolution
+  resolution    String?         // Kết quả xử lý
+  resolvedAt    DateTime?
+
+  metadata      Json?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+
+  replies       SupportReply[]
+
+  @@index([workspaceId, requesterId])
+  @@index([workspaceId, status])
+  @@map("support_requests")
+}
+
+model SupportReply {
+  id              String         @id @default(uuid())
+  supportRequestId String
+  userId          String
+  content         String
+  createdAt       DateTime       @default(now())
+
+  supportRequest  SupportRequest @relation(fields: [supportRequestId], references: [id], onDelete: Cascade)
+
+  @@map("support_replies")
+}
+
+
+// ============================================================
+// ANNOUNCEMENTS: Thông Báo Nội Bộ
+// ============================================================
+
+enum AnnouncementPriority {
+  LOW
+  NORMAL
+  HIGH
+  URGENT
+}
+
+model Announcement {
+  id            String               @id @default(uuid())
+  workspaceId   String
+  title         String
+  content       String
+  priority      AnnouncementPriority @default(NORMAL)
+  isPinned      Boolean              @default(false)
+  authorId      String
+  departmentId  String?              // null = toàn công ty
+  publishedAt   DateTime             @default(now())
+  expiresAt     DateTime?
+  metadata      Json?
+  createdAt     DateTime             @default(now())
+  updatedAt     DateTime             @updatedAt
+
+  @@index([workspaceId, publishedAt])
+  @@map("announcements")
+}
+
+// ============================================================
+// NOTIFICATIONS: Thông Báo Hệ Thống
+// ============================================================
+
+enum NotificationType {
+  TASK_ASSIGNED
+  TASK_UPDATED
+  TASK_COMPLETED
+  TASK_DEADLINE
+  SUPPORT_NEW
+  SUPPORT_REPLY
+  SUPPORT_RESOLVED
+  ANNOUNCEMENT
+  MENTION
+  SYSTEM
+}
+
+model Notification {
+  id            String           @id @default(uuid())
+  workspaceId   String
+  userId        String           // recipient
+  type          NotificationType
+  title         String
+  body          String?
+  link          String?          // URL to navigate to
+  actorId       String?          // who triggered it
+  entityId      String?          // related entity ID
+  isRead        Boolean          @default(false)
+  createdAt     DateTime         @default(now())
+
+  @@index([workspaceId, userId, isRead])
+  @@index([userId, createdAt])
+  @@map("notifications")
+}
+
+// ============================================================
+// WORKSPACE SETTINGS: Cấu Hình Workspace
+// ============================================================
+
+model WorkspaceSetting {
+  id              String   @id @default(uuid())
+  workspaceId     String   @unique
+  aiProvider      String   @default("openai")   // openai, gemini, claude
+  aiApiKey        String?                        // encrypted API key
+  aiModel         String   @default("gpt-4o-mini")
+  aiSystemPrompt  String?
+  aiAssistantName String   @default("Trợ lý AI")
+  aiKbOnly        Boolean  @default(true)        // only answer from KB
+  aiLogQueries    Boolean  @default(true)
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("workspace_settings")
+}
+
+// ============================================================
+// AI CHAT HISTORY: Lịch Sử Chat AI
+// ============================================================
+
+model AiChatMessage {
+  id          String   @id @default(uuid())
+  workspaceId String
+  userId      String
+  role        String   // user | assistant
+  content     String
+  sources     Json?    // [{ id, title }]
+  createdAt   DateTime @default(now())
+
+  @@index([workspaceId, userId, createdAt])
+  @@map("ai_chat_messages")
+}
+
+// ============================================================
+// TASK CHECKLIST: Sub-tasks for Tasks
+// ============================================================
+
+model TaskCheckItem {
+  id        String   @id @default(uuid())
+  taskId    String
+  text      String
+  done      Boolean  @default(false)
+  sortOrder Int      @default(0)
+  createdAt DateTime @default(now())
+
+  @@index([taskId, sortOrder])
+  @@map("task_check_items")
+}
+
+// ============================================================
+// TASK TEMPLATE: Reusable Task Templates
+// ============================================================
+
+model TaskTemplate {
+  id              String       @id @default(uuid())
+  workspaceId     String
+  title           String
+  description     String?
+  period          TaskPeriod   @default(DAILY)
+  priority        TaskPriority @default(MEDIUM)
+  checklistItems  Json?        // Array of {text: string} for default checklist
+  tags            String[]     @default([])
+  createdById     String
+  isActive        Boolean      @default(true)
+  createdAt       DateTime     @default(now())
+  updatedAt       DateTime     @updatedAt
+
+  @@index([workspaceId])
+  @@map("task_templates")
+}
+
+// ============================================================
+// TASK ASSIGNEE: Group Task Assignment (many-to-many)
+// ============================================================
+
+model TaskAssignee {
+  id        String   @id @default(uuid())
+  taskId    String
+  userId    String
+  createdAt DateTime @default(now())
+
+  @@unique([taskId, userId])
+  @@index([taskId])
+  @@index([userId])
+  @@map("task_assignees")
+}
+
+// ============================================================
+// USER PRESENCE: Online/Offline Status
+// ============================================================
+
+model UserPresence {
+  id        String   @id @default(uuid())
+  userId    String   @unique
+  isOnline  Boolean  @default(false)
+  lastSeen  DateTime @default(now())
+
+  @@map("user_presences")
+}
+

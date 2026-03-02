@@ -1,0 +1,15 @@
+node_modules
+.next
+.git
+*.md
+*.log
+.env*
+.dockerignore
+Dockerfile
+docker-compose.yml
+.vscode
+.idea
+coverage
+__tests__
+*.test.*
+.gemini
